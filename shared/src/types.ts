@@ -16,7 +16,7 @@ export interface PlayerState {
   color: string;
   totalScore: number;
   /** Unique face-up number cards this round. */
-  cards: NumberValue[];
+  cards: number[];
   /** +2/+4/+6/+8/+10 modifiers held this round. */
   plusModifiers: PlusValue[];
   hasX2: boolean;
@@ -104,6 +104,8 @@ export interface GameState {
   discardPile: Card[];
   dealCursor: number;
   turnPlayerId: string | null;
+  /** Unix ms when the current turn expires (server sets this, client reads it). */
+  turnDeadline: number | null;
   pendingAction: PendingAction | null;
   pendingGive: PendingGive | null;
   activeFlip3: ActiveFlip3 | null;

@@ -120,8 +120,8 @@ export class RoomManager {
   private rooms = new Map<string, Room>();
 
   generateCode(): string {
-    let code = '';
-    for (let i = 0; i < 5; i++) code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+    // 6-digit numeric code (100000–999999)
+    const code = String(Math.floor(100000 + Math.random() * 900000));
     if (this.rooms.has(code)) return this.generateCode();
     return code;
   }
@@ -133,7 +133,7 @@ export class RoomManager {
   }
 
   getRoom(code: string): Room | undefined {
-    return this.rooms.get(code.toUpperCase());
+    return this.rooms.get(code.trim());
   }
 
   deleteRoom(code: string): void {

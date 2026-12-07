@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { RoundSummary } from '@shared/types';
 
 interface Props {
@@ -8,6 +9,7 @@ interface Props {
 
 /** Full round-math breakdown with updated cumulative scores. */
 export default function RoundSummaryModal({ summary, targetScore, onNext }: Props) {
+  const [clicked, setClicked] = useState(false);
   const sorted = [...summary.entries].sort((a, b) => b.totalScore - a.totalScore);
 
   return (
@@ -60,8 +62,9 @@ export default function RoundSummaryModal({ summary, targetScore, onNext }: Prop
         </div>
 
         <button
-          onClick={onNext}
-          className="w-full mt-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950
+          disabled={clicked}
+          onClick={() => { setClicked(true); onNext(); }}
+          className="w-full mt-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950
             font-black text-lg py-3.5 transition"
         >
           {summary.tiebreak ? 'Deal the tiebreaker round' : 'Deal next round'}

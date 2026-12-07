@@ -53,9 +53,10 @@ export default function Lobby({ room, myId, onLeave }: Props) {
 
         <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 mb-4 text-center">
           <div className="text-xs uppercase tracking-widest text-slate-500 mb-1">Room code</div>
-          <div className="text-4xl font-black font-mono tracking-[0.35em] text-amber-400">
+          <div className="text-5xl font-black font-mono tracking-[0.3em] text-amber-400">
             {room.roomCode}
           </div>
+          <p className="text-xs text-slate-500 mt-1">Share this code with friends</p>
           <div className="flex gap-2 mt-4">
             <button
               onClick={() => copy(room.roomCode, 'Code')}

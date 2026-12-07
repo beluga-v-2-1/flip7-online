@@ -80,7 +80,7 @@ export default function App() {
         onJoin={handleJoin}
         error={joinError}
         busy={view === 'connecting'}
-        presetRoom={new URLSearchParams(window.location.search).get('room')?.toUpperCase() ?? ''}
+        presetRoom={new URLSearchParams(window.location.search).get('room') ?? ''}
       />
     );
   }

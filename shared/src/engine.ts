@@ -47,7 +47,7 @@ function nameOf(state: GameState, id: string): string {
 function allCardsInPlay(state: GameState): Card[] {
   const cards: Card[] = [];
   for (const p of state.players) {
-    for (const value of p.cards) cards.push({ kind: 'number', value });
+    for (const value of p.cards) cards.push({ kind: 'number', value: value as import('./types.js').NumberValue });
     for (const value of p.plusModifiers) cards.push({ kind: 'plus', value });
     if (p.hasX2) cards.push({ kind: 'x2' });
     if (p.hasSecondChance) cards.push({ kind: 'action', action: 'secondChance' });
@@ -100,6 +100,7 @@ export function createGame(seeds: PlayerSeed[], targetScore: number, rng: Rng = 
     discardPile: [],
     dealCursor: 0,
     turnPlayerId: null,
+    turnDeadline: null,
     pendingAction: null,
     pendingGive: null,
     activeFlip3: null,
@@ -347,7 +348,7 @@ function applyCardToPlayer(
 function bustPlayer(state: GameState, player: PlayerState, dupCard: Card): void {
   const dupValue = dupCard.kind === 'number' ? dupCard.value : '?';
   log(state, `💥 ${player.name} drew a duplicate ${dupValue} and BUSTS! (0 points this round)`);
-  for (const value of player.cards) state.discardPile.push({ kind: 'number', value });
+  for (const value of player.cards) state.discardPile.push({ kind: 'number', value: value as import('./types.js').NumberValue });
   for (const value of player.plusModifiers) state.discardPile.push({ kind: 'plus', value });
   if (player.hasX2) state.discardPile.push({ kind: 'x2' });
   if (player.hasSecondChance) state.discardPile.push({ kind: 'action', action: 'secondChance' });

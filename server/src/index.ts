@@ -9,6 +9,8 @@ import {
 import { seededRng } from '@flip7/shared';
 import { RoomManager, type Room } from './rooms.js';
 
+const TURN_SECONDS = 15;
+
 const app = express();
 app.use(cors());
 app.get('/health', (_req, res) => res.json({ ok: true }));
@@ -18,6 +20,43 @@ const io = new SocketServer(server, { cors: { origin: '*' } });
 const manager = new RoomManager();
 
 setInterval(() => manager.sweepIdleRooms(), 5 * 60 * 1000);
+
+/** Per-room turn timers (auto-stay when the 15-second clock expires). */
+const turnTimers = new Map<string, NodeJS.Timeout>();
+
+function clearTurnTimer(roomCode: string) {
+  const t = turnTimers.get(roomCode);
+  if (t) { clearTimeout(t); turnTimers.delete(roomCode); }
+}
+
+function armTurnTimer(room: Room) {
+  clearTurnTimer(room.code);
+  const s = room.state;
+  if (!s || s.phase !== 'playing' || !s.turnPlayerId) return;
+  const playerId = s.turnPlayerId;
+  // Set deadline timestamp on the state so clients can count down
+  s.turnDeadline = Date.now() + TURN_SECONDS * 1000;
+  turnTimers.set(room.code, setTimeout(() => {
+    const cur = room.state;
+    if (!cur || cur.phase !== 'playing' || cur.turnPlayerId !== playerId) return;
+    console.log(`[room ${room.code}] Turn timer expired for ${playerId} — auto-stay`);
+    room.state = stay(cur, playerId);
+    if (room.state) room.state.turnDeadline = null;
+    armTurnTimerIfNeeded(room);
+    armAndBroadcast(room);
+  }, TURN_SECONDS * 1000));
+}
+
+function armTurnTimerIfNeeded(room: Room) {
+  const s = room.state;
+  if (!s) return;
+  if (s.phase === 'playing' && s.turnPlayerId) {
+    armTurnTimer(room);
+  } else {
+    clearTurnTimer(room.code);
+    if (s.turnDeadline !== undefined) s.turnDeadline = null;
+  }
+}
 
 interface JoinPayload {
   roomCode: string;
@@ -32,22 +71,24 @@ function roomRng(): Rng {
   return seededRng(seed);
 }
 
-function broadcast(room: Room, exceptSocketId?: string): void {
+function broadcast(room: Room): void {
   const payload = room.publicState();
   for (const p of room.players.values()) {
-    if (p.socketId && p.socketId !== exceptSocketId) {
+    if (p.socketId) {
       io.to(p.socketId).emit('state', payload);
     }
   }
 }
 
 function armAndBroadcast(room: Room): void {
+  // Arm the disconnection safety timers
   room.armTimers({
     onAutoStay: (playerId) => {
       const s = room.state;
       if (!s || s.phase !== 'playing' || s.turnPlayerId !== playerId) return;
       room.state = stay(s, playerId);
-      console.log(`[room ${room.code}] auto-stay for disconnected ${playerId}`);
+      if (room.state) room.state.turnDeadline = null;
+      armTurnTimerIfNeeded(room);
       broadcast(room);
     },
     onAutoTarget: () => {
@@ -55,16 +96,18 @@ function armAndBroadcast(room: Room): void {
       if (!s || !s.pendingAction) return;
       const target = s.pendingAction.eligibleTargets[0];
       room.state = chooseTarget(s, target, roomRng());
-      console.log(`[room ${room.code}] auto-target for disconnected caster`);
+      armTurnTimerIfNeeded(room);
       broadcast(room);
     },
     onAutoGive: (playerId) => {
       const s = room.state;
       if (!s || !s.pendingGive || s.pendingGive.playerId !== playerId) return;
       room.state = chooseGive(s, null, roomRng());
+      armTurnTimerIfNeeded(room);
       broadcast(room);
     },
   });
+  armTurnTimerIfNeeded(room);
   broadcast(room);
 }
 
@@ -75,13 +118,13 @@ io.on('connection', (socket: Socket) => {
   const leaveCurrentRoom = () => {
     if (!currentRoom || !currentPlayerId) return;
     currentRoom.setDisconnected(currentPlayerId);
-    // In the lobby, actually remove the player
     if (!currentRoom.gameStarted() && currentRoom.players.has(currentPlayerId)) {
       currentRoom.removePlayer(currentPlayerId);
     }
     broadcast(currentRoom);
     if (currentRoom.players.size === 0) {
       currentRoom.dispose();
+      clearTurnTimer(currentRoom.code);
       manager.deleteRoom(currentRoom.code);
     }
     currentRoom = null;
@@ -89,7 +132,7 @@ io.on('connection', (socket: Socket) => {
   };
 
   socket.on('room:join', (payload: JoinPayload, ack?: (res: { ok: boolean; error?: string; roomCode?: string }) => void) => {
-    const code = (payload?.roomCode ?? '').toUpperCase().trim();
+    const code = (payload?.roomCode ?? '').trim();
     const name = (payload?.name ?? '').trim().slice(0, 20);
     const playerId = payload?.playerId ?? '';
     if (!name || !playerId) { ack?.({ ok: false, error: 'Nickname required.' }); return; }
@@ -102,7 +145,6 @@ io.on('connection', (socket: Socket) => {
       if (!room) { ack?.({ ok: false, error: 'Room not found. Check the code.' }); return; }
     }
 
-    // reconnect or new join
     const existing = room.players.get(playerId);
     if (existing) {
       room.reattach(playerId, name, socket.id);
@@ -116,19 +158,14 @@ io.on('connection', (socket: Socket) => {
     }
     room.lastActivity = Date.now();
 
-    leaveCurrentRoomSilently();
+    // detach from previous room silently
+    if (currentRoom && currentPlayerId) currentRoom.setDisconnected(currentPlayerId);
     currentRoom = room;
     currentPlayerId = playerId;
 
     ack?.({ ok: true, roomCode: room.code });
     armAndBroadcast(room);
   });
-
-  function leaveCurrentRoomSilently() {
-    if (currentRoom && currentPlayerId) {
-      currentRoom.setDisconnected(currentPlayerId);
-    }
-  }
 
   socket.on('room:leave', () => { leaveCurrentRoom(); });
 
@@ -156,11 +193,13 @@ io.on('connection', (socket: Socket) => {
     switch (payload?.type) {
       case 'hit': {
         if (s.phase !== 'playing' || s.turnPlayerId !== me) { ok = false; error = 'Not your turn.'; break; }
+        clearTurnTimer(room.code);
         room.state = hit(s, roomRng());
         break;
       }
       case 'stay': {
         if (s.phase !== 'playing' || s.turnPlayerId !== me) { ok = false; error = 'Not your turn.'; break; }
+        clearTurnTimer(room.code);
         room.state = stay(s, me);
         break;
       }
@@ -177,6 +216,7 @@ io.on('connection', (socket: Socket) => {
       }
       case 'nextRound': {
         if (s.phase !== 'roundEnd') { ok = false; error = 'Round not over.'; break; }
+        clearTurnTimer(room.code);
         room.state = nextRound(s, roomRng());
         break;
       }
