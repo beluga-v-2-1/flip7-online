@@ -8,6 +8,7 @@ import {
 } from '@flip7/shared';
 import { seededRng } from '@flip7/shared';
 import { RoomManager, type Room } from './rooms.js';
+import { storeInit, storeGet } from './store.js';
 
 const TURN_SECONDS = 15;
 
@@ -18,6 +19,14 @@ app.get('/health', (_req, res) => res.json({ ok: true }));
 const server = http.createServer(app);
 const io = new SocketServer(server, { cors: { origin: '*' } });
 const manager = new RoomManager();
+
+// Initialise the persistence store (connects to Redis if REDIS_URL is set)
+storeInit().then(() => {
+  const PORT = Number(process.env.PORT ?? 3001);
+  server.listen(PORT, () => {
+    console.log(`Flip 7 server listening on http://localhost:${PORT}`);
+  });
+});
 
 setInterval(() => manager.sweepIdleRooms(), 5 * 60 * 1000);
 
@@ -137,34 +146,47 @@ io.on('connection', (socket: Socket) => {
     const playerId = payload?.playerId ?? '';
     if (!name || !playerId) { ack?.({ ok: false, error: 'Nickname required.' }); return; }
 
-    let room: Room | undefined;
-    if (payload?.isCreate) {
-      room = manager.createRoom(playerId);
-    } else {
-      room = manager.getRoom(code);
-      if (!room) { ack?.({ ok: false, error: 'Room not found. Check the code.' }); return; }
-    }
-
-    const existing = room.players.get(playerId);
-    if (existing) {
-      room.reattach(playerId, name, socket.id);
-    } else {
-      if (room.gameStarted()) { ack?.({ ok: false, error: 'Game already in progress.' }); return; }
-      if (room.players.size >= 10) { ack?.({ ok: false, error: 'Room is full (max 10).' }); return; }
-      if ([...room.players.values()].some((p) => p.name.toLowerCase() === name.toLowerCase())) {
-        ack?.({ ok: false, error: 'That nickname is taken in this room.' }); return;
+    // We need async lookup — wrap in an async IIFE
+    (async () => {
+      let room: Room | undefined;
+      if (payload?.isCreate) {
+        room = manager.createRoom(playerId);
+      } else {
+        // 1. Check in-memory first
+        room = manager.getRoom(code);
+        // 2. If not found in memory, try restoring from Redis
+        if (!room) {
+          const persisted = await storeGet(code);
+          if (persisted) {
+            room = manager.loadRoom(code, persisted);
+          }
+        }
+        if (!room) { ack?.({ ok: false, error: 'Room not found. Check the code.' }); return; }
       }
-      room.addPlayer(playerId, name, socket.id);
-    }
-    room.lastActivity = Date.now();
 
-    // detach from previous room silently
-    if (currentRoom && currentPlayerId) currentRoom.setDisconnected(currentPlayerId);
-    currentRoom = room;
-    currentPlayerId = playerId;
+      const existing = room.players.get(playerId);
+      if (existing) {
+        room.reattach(playerId, name, socket.id);
+      } else {
+        if (room.gameStarted()) { ack?.({ ok: false, error: 'Game already in progress.' }); return; }
+        if (room.players.size >= 10) { ack?.({ ok: false, error: 'Room is full (max 10).' }); return; }
+        if ([...room.players.values()].some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+          ack?.({ ok: false, error: 'That nickname is taken in this room.' }); return;
+        }
+        room.addPlayer(playerId, name, socket.id);
+      }
+      room.lastActivity = Date.now();
 
-    ack?.({ ok: true, roomCode: room.code });
-    armAndBroadcast(room);
+      if (currentRoom && currentPlayerId) currentRoom.setDisconnected(currentPlayerId);
+      currentRoom = room;
+      currentPlayerId = playerId;
+
+      ack?.({ ok: true, roomCode: room.code });
+      armAndBroadcast(room);
+    })().catch((err) => {
+      console.error('room:join error', err);
+      ack?.({ ok: false, error: 'Server error. Try again.' });
+    });
   });
 
   socket.on('room:leave', () => { leaveCurrentRoom(); });
@@ -228,6 +250,7 @@ io.on('connection', (socket: Socket) => {
     ack?.({ ok, error });
     if (ok) {
       room.lastActivity = Date.now();
+      room.persist();
       armAndBroadcast(room);
     }
   });
@@ -241,8 +264,3 @@ function clampTarget(value: number | undefined): number {
   if (!value || Number.isNaN(value)) return 200;
   return Math.max(50, Math.min(1000, Math.round(value)));
 }
-
-const PORT = Number(process.env.PORT ?? 3001);
-server.listen(PORT, () => {
-  console.log(`Flip 7 server listening on http://localhost:${PORT}`);
-});
