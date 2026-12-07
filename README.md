@@ -1,5 +1,7 @@
 # Flip 7 — Online Multiplayer
 
+**Play now:** **https://flip7-online-six.vercel.app**
+
 Real-time online multiplayer for the press-your-luck card game **Flip 7**.  
 Friends join from phones or laptops — no account required, just a nickname.
 
